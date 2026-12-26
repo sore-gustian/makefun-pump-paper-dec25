@@ -17,15 +17,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ven
 import makefun_bot  # noqa: E402
 
 SOL = makefun_bot.LAMPORTS_PER_SOL
-STAKE = 12 * SOL // 100          # 0.12 SOL per coin, never concentrated
+STAKE = 5 * SOL // 100           # 0.05 SOL per coin, never concentrated
 PROBE = 2 * SOL // 100           # 0.02 SOL guardrail probe (min round trip 0.01)
 MIN_BUY = SOL // 100             # 0.01 SOL
 WINDOW = 400                     # slots of tape judged at entry (~160 s)
 MIN_AGE = 150                    # skip the bundled-launch dump window
-STOP = 0.70                      # sell whole below 70% of cost
-TRAIL_ARM = 1.50                 # trailing stop arms at +50%
-TRAIL_KEEP = 0.65                # then sell below 65% of peak value
-MAX_HOLD = 6000                  # slots (~40 min) then leave
+STOP = 0.85                      # sell whole below 85% of cost, fees bite fast
+TRAIL_ARM = 1.30                 # trailing stop arms at +30%
+TRAIL_KEEP = 0.80                # then sell below 80% of peak value
+MAX_HOLD = 1500                  # slots (~10 min) then leave
 PROBE_HOLD = 80
 COOLDOWN = 3000
 
@@ -71,19 +71,19 @@ def signal(state, mint):
     if slot - curve.created_slot < MIN_AGE:
         return False
     rq = curve.real_quote_reserves
-    if rq < 3 * SOL or rq > 60 * SOL:
+    if rq < 8 * SOL or rq > 40 * SOL:
         return False
     rows = [r for r in tape.get(mint, []) if r[0] >= slot - WINDOW]
     buys = [r for r in rows if r[1] > 0]
-    if len(buys) < 6:
+    if len(buys) < 10:
         return False
     net = sum(r[1] for r in rows)
-    if net < 8 * SOL // 10:  # 0.8 SOL net inflow in the window
+    if net < 2 * SOL:
         return False
     by_user = {}
     for _, amount, user, _ in buys:
         by_user[user] = by_user.get(user, 0) + amount
-    if len(by_user) < 4:
+    if len(by_user) < 6:
         return False
     if max(by_user.values()) > 0.45 * sum(by_user.values()):
         return False  # one wallet is the whole bid: bundled, skip
@@ -92,7 +92,7 @@ def signal(state, mint):
     if start_price <= 0 or now_price <= 0:
         return False
     rise = now_price / start_price - 1.0
-    if rise < 0.05 or rise > 1.20:
+    if rise < 0.10 or rise > 0.60:
         return False  # flat tape, or already ran too far to chase
     newer = sum(r[1] for r in rows if r[0] >= slot - WINDOW // 2)
     older = net - newer
@@ -146,10 +146,18 @@ def on_batch(state, batch):
     for e in batch["events"]:
         if e["mint"] not in seen:
             seen.append(e["mint"])
+    # Equity brake: marked equity under 9.7 SOL stops new signal entries;
+    # only guardrail probes may still run. Cash alone is not equity while
+    # positions are open, so add their marked values back.
+    equity = state.cash + sum(
+        price_of(state.curves[m]) * h.token_amount
+        for m, h in state.positions.items() if m in state.curves)
     for mint in seen:
+        if equity < 97 * SOL // 10:
+            break
         if slots <= 0 or len(orders) >= caps["max_orders_per_batch"]:
             break
-        if mint in state.positions or entered.get(mint, 0) >= 2:
+        if mint in state.positions or entered.get(mint, 0) >= 1:
             continue
         if state.slot - last_exit.get(mint, -10**9) < COOLDOWN:
             continue
